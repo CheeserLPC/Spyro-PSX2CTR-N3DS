@@ -32,6 +32,8 @@
 - **Spyro-Themed Bottom Screen UI, DualShock Controls & Dual Memory Cards:**
   - Twilight-indigo, silver-frame, gold-text bottom screen UI styled after Spyro's Memory Card menu, with toggleable FPS counter (`L + R`).
   - Full analog Circle Pad + C-Stick + D-Pad + face/shoulder button mapping and dual 128 KB Memory Cards (`spyro_mc1.mcr` / `spyro_mc2.mcr`).
+- **Planned:**
+  - **Hardware Stereoscopic 3D:** Native dual-eye 3D rendering using PSX2CTR's PICA200 vertex shader stereo pipeline (`enable_stereo_3d`), keeping 2D HUD elements locked at screen depth.
 
 ---
 
@@ -53,7 +55,15 @@
 
 ## Required Disc & 3DS SD Card Layout
 
-You need a **New Nintendo 3DS / New 2DS XL** running **Luma3DS** and your own **MODE2/2352** `.bin` dump of *Spyro the Dragon* (USA, `SCUS-94228`).
+You need a **New Nintendo 3DS / New 2DS XL** running **Luma3DS** and your own **MODE2/2352** `.bin` dump of *Spyro the Dragon* (USA, `SCUS-94228`) matching these Redump verification hashes:
+
+| Field | Value |
+| :--- | :--- |
+| **Title / Serial** | *Spyro the Dragon* (USA) — `SCUS-94228` |
+| **Size** | `661,547,040` bytes |
+| **CRC-32** | `d5e11056` |
+| **MD5** | `387185f71cd0043fd75a19521dc75104` |
+| **SHA-256** | `fc866b2a02e010a6658f8af2de28bb3001eb33513e5924af014e35643c6dee37` |
 
 1. **Install the Universal Runner** on your New 3DS:
    - **Recommended (178 MB mode + in-app CIA self-update):** Install `runner.cia` from [PSX2CTR Releases](https://github.com/CheeserLPC/PSX2CTR/releases) (or build with `make BUILD_MODE=runner`) via FBI.
