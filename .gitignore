@@ -1,0 +1,24 @@
+# Keep copyrighted game assets, disc images, extracted EXEs, and lifted C sources out of the repo
+discs/
+assets/
+src/
+build*/
+
+# Local emulator / packaging tools
+tools/citra/
+tools/Azahar/
+tools/*.exe
+
+# Binary / disc / build outputs
+*.bin
+*.cue
+*.iso
+*.img
+*.mcr
+*.3dsx
+*.cia
+*.elf
+*.p2c
+*.o
+*.key
+__pycache__/

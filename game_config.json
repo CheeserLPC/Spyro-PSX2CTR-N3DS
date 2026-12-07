@@ -1,0 +1,25 @@
+{
+  "game_id": "spyro",
+  "title": "Spyro the Dragon (USA)",
+  "exe_name": "SCUS_942.28",
+  "text_start": "0x80012204",
+  "text_end": "0x8006BBE0",
+  "extra_funcs": ["0x80053608", "0x80057380"],
+  "discs": [
+    {
+      "disc_num": 1,
+      "title": "SPYRO THE DRAGON",
+      "subtitle": "SCUS-94228 (USA)"
+    }
+  ],
+  "overlays": {
+    "enabled": true,
+    "entry_mode": "generic",
+    "load_addr": "0x8007AA38",
+    "dedup_functions": true
+  },
+  "widescreen": {
+    "hor_plus": true,
+    "frustum_widen": true
+  }
+}

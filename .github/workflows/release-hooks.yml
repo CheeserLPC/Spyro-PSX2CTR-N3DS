@@ -1,0 +1,83 @@
+name: Release Spyro Hooks (hooks.p2c)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Hooks semver (e.g. 0.1.0-beta)"
+        required: true
+        default: "0.1.0-beta"
+      min_runner:
+        description: "Minimum Runner semver"
+        required: false
+        default: "0.1.0"
+      notes:
+        description: "Short release notes"
+        required: false
+        default: "Spyro open-source hooks.p2c update"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+    steps:
+      - name: Checkout Spyro-PSX2CTR (with PSX2CTR submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Python 3 and curl
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 curl
+
+      - name: Build open-source hooks.p2c (zero copyrighted files)
+        run: |
+          VERSION="${{ inputs.version || github.ref_name }}"
+          VERSION="${VERSION#v}"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          TAG="${{ github.ref_name }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="v${VERSION}"
+          fi
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+
+          make BUILD_MODE=hooks BUILD_DIR=build-hooks -j$(nproc)
+
+      - name: Sign hooks.p2c OTA manifest and bundle latest PSX2CTR Runner
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          python3 external/PSX2CTR/tools/ota_sign.py sign-hooks \
+            --key env:OTA_SIGNING_KEY \
+            --game-id spyro \
+            --version "${VERSION}" \
+            --abi-major 1 \
+            --min-runner "${{ inputs.min_runner || '1.0.0' }}" \
+            --hooks build-hooks/sdmc/psx2ctr/spyro/hooks.p2c \
+            --hooks-url "${BASE_URL}/hooks.p2c" \
+            --notes "${{ inputs.notes || 'Spyro open-source hooks.p2c update' }}" \
+            --out-dir build-hooks/release
+          cp build-hooks/sdmc/psx2ctr/spyro/hooks.p2c build-hooks/release/hooks.p2c
+          curl -fSL "https://github.com/CheeserLPC/PSX2CTR/releases/latest/download/runner.cia" -o build-hooks/release/runner.cia || true
+          curl -fSL "https://github.com/CheeserLPC/PSX2CTR/releases/latest/download/runner.3dsx" -o build-hooks/release/runner.3dsx || true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: "Spyro Hooks v${{ env.VERSION }}"
+          files: |
+            build-hooks/release/hooks.p2c
+            build-hooks/release/manifest.json
+            build-hooks/release/manifest.sig
+            build-hooks/release/runner.cia
+            build-hooks/release/runner.3dsx
