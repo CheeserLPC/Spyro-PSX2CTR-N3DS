@@ -13,7 +13,7 @@ on:
       min_runner:
         description: "Minimum Runner semver"
         required: false
-        default: "0.1.0"
+        default: "0.1.0-beta"
       notes:
         description: "Short release notes"
         required: false
@@ -61,7 +61,7 @@ jobs:
             --game-id spyro \
             --version "${VERSION}" \
             --abi-major 1 \
-            --min-runner "${{ inputs.min_runner || '1.0.0' }}" \
+            --min-runner "${{ inputs.min_runner || '0.1.0-beta' }}" \
             --hooks build-hooks/sdmc/psx2ctr/spyro/hooks.p2c \
             --hooks-url "${BASE_URL}/hooks.p2c" \
             --notes "${{ inputs.notes || 'Spyro open-source hooks.p2c update' }}" \

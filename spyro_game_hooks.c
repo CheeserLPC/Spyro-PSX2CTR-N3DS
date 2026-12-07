@@ -1,5 +1,6 @@
 #define PS1_INLINE_MEM
 #define PS1_FAST_R32
+#include "pal_3ds.h"
 #include "pal_config.h"
 #include "ps1_game_hooks.h"
 #include "ps1_mem.h"
@@ -16,9 +17,6 @@ extern void pal_3ds_log(const char *fmt, ...);
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-
-extern void pal_ui_put_px(u8 *fb, int x, int y, u8 r, u8 g, u8 b);
-extern void pal_ui_blend_px(u8 *fb, int x, int y, u8 r, u8 g, u8 b, u8 alpha);
 
 #ifdef PS1_SPLIT_HOOKS
 extern Ps1RecompFunc ps1_active_recomp_lookup(u32 addr);
@@ -158,10 +156,12 @@ static bool           sPrevValid = false;
 static uint32_t       sLatestVblank = 0;
 static uint32_t       sLastRenderVblank = 0;
 
+static void spyro_tracker_poll(Ps1Cpu *cpu, u32 vblank_ticks);
+
 void ps1_game_hook_on_vblank(Ps1Cpu *cpu, u32 vblank_ticks)
 {
-    (void)cpu;
     sLatestVblank = vblank_ticks;
+    spyro_tracker_poll(cpu, vblank_ticks);
 }
 
 /* Spyro's PsyQ VSync(0) (sub_8005DD0C) spin-waits on 0x800749E0, and its
@@ -1035,4 +1035,714 @@ int ps1_game_hook_ui_draw_frame(u8 *fb)
     spyro_draw_silver_corner(fb, SPYRO_UI_FB_W - 11, SPYRO_UI_FB_H - 11);
 
     return 1;
+}
+
+/* =========================================================================
+ * Spyro 1 (SCUS-94228) Bottom-Screen Live Level Tracker & Read-Only Atlas
+ *
+ * Verified SCUS_942.28 RAM addresses (from recomp_00.c / recomp_01.c / recomp_06.c):
+ *   0x80075750 : uint32_t g_totalDragons       (max 80)
+ *   0x800757D8 : uint32_t g_gameState          (0 = active 3D gameplay)
+ *   0x80075810 : uint32_t g_totalEggs          (max 12)
+ *   0x8007582C : uint32_t g_lives              (starts at 4)
+ *   0x80075860 : uint32_t g_totalGems          (max 14000)
+ *   0x800758B4 : uint32_t g_levelId            (10..64; 0 = title screen)
+ *   0x80075964 : uint32_t g_levelIndex         (0..34; hw = idx/6, slot = idx%6)
+ *   0x80076FE8 : uint32_t g_eggsPerLevel[18]   (first 3 homeworlds)
+ *   0x800772D8 : uint32_t g_dragonsPerLevel[36]
+ *   0x80077420 : uint32_t g_gemsPerLevel[36]
+ *   0x80078BBC : uint32_t g_sparxHealth        (3=Gold, 2=Blue, 1=Green, 0=None)
+ * ========================================================================= */
+
+#define SPYRO_ADDR_TOTAL_DRAGONS    0x80075750u
+#define SPYRO_ADDR_TOTAL_EGGS       0x80075810u
+#define SPYRO_ADDR_LIVES            0x8007582Cu
+#define SPYRO_ADDR_TOTAL_GEMS       0x80075860u
+#define SPYRO_ADDR_LEVEL_ID         0x800758B4u
+#define SPYRO_ADDR_LEVEL_INDEX      0x80075964u
+#define SPYRO_ADDR_EGGS_PER_LVL     0x80076FE8u
+#define SPYRO_ADDR_DRAGONS_PER_LVL  0x800772D8u
+#define SPYRO_ADDR_GEMS_PER_LVL     0x80077420u
+#define SPYRO_ADDR_SPARX_HEALTH     0x80078BBCu
+
+#define SPYRO_NUM_HOMEWORLDS        6
+#define SPYRO_NUM_LEVELS            35
+
+typedef struct {
+    const char *name;
+    u16         gem_cap;
+    u8          dragon_cap;
+    u8          egg_cap;
+} SpyroLevelMeta;
+
+static const char *const kSpyroHomeworldNames[SPYRO_NUM_HOMEWORLDS] = {
+    "ARTISANS",
+    "PEACE KEEPERS",
+    "MAGIC CRAFTERS",
+    "BEAST MAKERS",
+    "DREAM WEAVERS",
+    "GNASTY'S WORLD",
+};
+
+static const char *const kSpyroHomeworldShort[SPYRO_NUM_HOMEWORLDS] = {
+    "ART", "PK", "MC", "BM", "DW", "GW"
+};
+
+static const u8 kSpyroHomeworldCounts[SPYRO_NUM_HOMEWORLDS] = { 6, 6, 6, 6, 6, 5 };
+
+static const SpyroLevelMeta kSpyroLevels[SPYRO_NUM_LEVELS] = {
+    /* Artisans (0..5) */
+    { "ARTISANS HOME",    100, 4, 0 },
+    { "STONE HILL",       200, 4, 1 },
+    { "DARK HOLLOW",      100, 3, 0 },
+    { "TOWN SQUARE",      200, 4, 1 },
+    { "TOASTY",           100, 1, 0 },
+    { "SUNNY FLIGHT",     300, 0, 0 },
+    /* Peace Keepers (6..11) */
+    { "PEACE KEEPERS",    200, 3, 1 },
+    { "DRY CANYON",       400, 4, 1 },
+    { "CLIFF TOWN",       400, 3, 1 },
+    { "ICE CAVERN",       400, 5, 0 },
+    { "DOCTOR SHEMP",     300, 1, 0 },
+    { "NIGHT FLIGHT",     300, 0, 0 },
+    /* Magic Crafters (12..17) */
+    { "MAGIC CRAFTERS",   300, 3, 2 },
+    { "ALPINE RIDGE",     500, 4, 1 },
+    { "HIGH CAVES",       500, 3, 2 },
+    { "WIZARD PEAK",      500, 3, 2 },
+    { "BLOWHARD",         400, 1, 0 },
+    { "CRYSTAL FLIGHT",   300, 0, 0 },
+    /* Beast Makers (18..23) */
+    { "BEAST MAKERS",     300, 2, 0 },
+    { "TERRACE VILLAGE",  400, 2, 0 },
+    { "MISTY BOG",        500, 4, 0 },
+    { "TREE TOPS",        500, 3, 0 },
+    { "METALHEAD",        500, 1, 0 },
+    { "WILD FLIGHT",      300, 0, 0 },
+    /* Dream Weavers (24..29) */
+    { "DREAM WEAVERS",    300, 3, 0 },
+    { "DARK PASSAGE",     500, 5, 0 },
+    { "LOFTY CASTLE",     400, 3, 0 },
+    { "HAUNTED TOWERS",   500, 3, 0 },
+    { "JACQUES",          500, 2, 0 },
+    { "ICY FLIGHT",       300, 0, 0 },
+    /* Gnasty's World (30..34) */
+    { "GNORC GNEXUS",     200, 2, 0 },
+    { "GNORC COVE",       400, 2, 0 },
+    { "TWILIGHT HARBOR",  400, 2, 0 },
+    { "GNASTY GNORC",     500, 0, 0 },
+    { "GNASTY'S LOOT",   2000, 0, 0 },
+};
+
+typedef struct {
+    bool valid;
+    u32  level_id;
+    u32  level_idx;
+    u32  total_gems;
+    u32  total_dragons;
+    u32  total_eggs;
+    u32  lives;
+    u32  sparx_health;
+    u16  lvl_gems[SPYRO_NUM_LEVELS];
+    u8   lvl_dragons[SPYRO_NUM_LEVELS];
+    u8   lvl_eggs[SPYRO_NUM_LEVELS];
+} SpyroTrackerState;
+
+static SpyroTrackerState sTracker;
+static int               sUiActiveTab    = 0; /* 0 = Live Tracker, 1 = Atlas */
+static int               sAtlasHomeworld = 0; /* 0..5 */
+static int               sLastTrackedHw  = -1;
+static bool              sTrackerWidgetRegistered = false;
+
+/* Compact 5x7 pixel font for crisp Atlas tables, labels, and punctuation */
+static void spyro_draw_char_5x7(u8 *fb, int x, int y, char ch, u8 r, u8 g, u8 b)
+{
+    static const u8 k5x7[][7] = {
+        {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}, /* 0 */
+        {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E}, /* 1 */
+        {0x0E,0x11,0x01,0x02,0x04,0x08,0x1F}, /* 2 */
+        {0x1F,0x02,0x04,0x02,0x01,0x11,0x0E}, /* 3 */
+        {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}, /* 4 */
+        {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E}, /* 5 */
+        {0x06,0x08,0x10,0x1E,0x11,0x11,0x0E}, /* 6 */
+        {0x1F,0x01,0x02,0x04,0x08,0x08,0x08}, /* 7 */
+        {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}, /* 8 */
+        {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C}, /* 9 */
+        {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}, /* A */
+        {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}, /* B */
+        {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}, /* C */
+        {0x1C,0x12,0x11,0x11,0x11,0x12,0x1C}, /* D */
+        {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}, /* E */
+        {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10}, /* F */
+        {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F}, /* G */
+        {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}, /* H */
+        {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}, /* I */
+        {0x07,0x02,0x02,0x02,0x02,0x12,0x0C}, /* J */
+        {0x11,0x12,0x14,0x18,0x14,0x12,0x11}, /* K */
+        {0x10,0x10,0x10,0x10,0x10,0x10,0x1F}, /* L */
+        {0x11,0x1B,0x15,0x15,0x11,0x11,0x11}, /* M */
+        {0x11,0x19,0x15,0x13,0x11,0x11,0x11}, /* N */
+        {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}, /* O */
+        {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}, /* P */
+        {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}, /* Q */
+        {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11}, /* R */
+        {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}, /* S */
+        {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}, /* T */
+        {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}, /* U */
+        {0x11,0x11,0x11,0x11,0x11,0x0A,0x04}, /* V */
+        {0x11,0x11,0x11,0x15,0x15,0x1B,0x11}, /* W */
+        {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}, /* X */
+        {0x11,0x11,0x0A,0x04,0x04,0x04,0x04}, /* Y */
+        {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}, /* Z */
+        {0x00,0x00,0x00,0x0E,0x00,0x00,0x00}, /* 36: - */
+        {0x00,0x00,0x00,0x00,0x00,0x00,0x04}, /* 37: . */
+        {0x00,0x04,0x00,0x00,0x00,0x04,0x00}, /* 38: : */
+        {0x01,0x02,0x02,0x04,0x08,0x08,0x10}, /* 39: / */
+        {0x18,0x19,0x02,0x04,0x08,0x13,0x03}, /* 40: % */
+        {0x04,0x04,0x04,0x04,0x04,0x00,0x04}, /* 41: ! */
+        {0x04,0x04,0x00,0x00,0x00,0x00,0x00}, /* 42: ' */
+        {0x02,0x04,0x08,0x10,0x08,0x04,0x02}, /* 43: < */
+        {0x08,0x04,0x02,0x01,0x02,0x04,0x08}, /* 44: > */
+    };
+    if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+    int gi = -1;
+    if (ch >= '0' && ch <= '9') gi = ch - '0';
+    else if (ch >= 'A' && ch <= 'Z') gi = 10 + (ch - 'A');
+    else if (ch == '-') gi = 36;
+    else if (ch == '.') gi = 37;
+    else if (ch == ':') gi = 38;
+    else if (ch == '/') gi = 39;
+    else if (ch == '%') gi = 40;
+    else if (ch == '!') gi = 41;
+    else if (ch == '\'') gi = 42;
+    else if (ch == '<') gi = 43;
+    else if (ch == '>') gi = 44;
+    if (gi < 0) return;
+
+    for (int gy = 0; gy < 7; gy++) {
+        u8 row = k5x7[gi][gy];
+        for (int gx = 0; gx < 5; gx++) {
+            if (row & (0x10 >> gx)) {
+                pal_ui_put_px(fb, x + gx, y + gy, r, g, b);
+            }
+        }
+    }
+}
+
+static void spyro_draw_str_small(u8 *fb, int x, int y, const char *s, u8 r, u8 g, u8 b, bool shadow)
+{
+    if (!s) return;
+    while (*s) {
+        char ch = *s++;
+        if (ch != ' ') {
+            if (shadow) spyro_draw_char_5x7(fb, x + 1, y + 1, ch, 8, 5, 18);
+            spyro_draw_char_5x7(fb, x, y, ch, r, g, b);
+        }
+        x += 6;
+    }
+}
+
+static int spyro_measure_str_gold(const char *s)
+{
+    int w = 0;
+    if (!s) return 0;
+    while (*s) {
+        char ch = *s++;
+        if (sSpyroFontReady && (ch == ' ' || spyro_char_to_slot(ch) >= 0)) {
+            w += ps1_game_hook_ui_measure_char(ch);
+        } else {
+            w += 6;
+        }
+    }
+    return w;
+}
+
+static void spyro_draw_str_gold(u8 *fb, int x, int y, const char *s, u8 r, u8 g, u8 b)
+{
+    if (!s) return;
+    while (*s) {
+        char ch = *s++;
+        if (sSpyroFontReady && ps1_game_hook_ui_draw_char(fb, x, y, ch, r, g, b, 1)) {
+            x += ps1_game_hook_ui_measure_char(ch);
+        } else {
+            if (ch != ' ') {
+                spyro_draw_char_5x7(fb, x + 1, y + 3, ch, 10, 6, 22);
+                spyro_draw_char_5x7(fb, x, y + 2, ch, r, g, b);
+            }
+            x += 6;
+        }
+    }
+}
+
+static void spyro_fill_rect(u8 *fb, int x, int y, int w, int h, u8 r, u8 g, u8 b)
+{
+    for (int py = y; py < y + h; py++) {
+        for (int px = x; px < x + w; px++) {
+            pal_ui_put_px(fb, px, py, r, g, b);
+        }
+    }
+}
+
+static void spyro_fill_rect_scan(u8 *fb, int x, int y, int w, int h,
+                                 u8 r0, u8 g0, u8 b0, u8 r1, u8 g1, u8 b1)
+{
+    for (int py = y; py < y + h; py++) {
+        bool odd = (py & 1) != 0;
+        u8 r = odd ? r1 : r0;
+        u8 g = odd ? g1 : g0;
+        u8 b = odd ? b1 : b0;
+        for (int px = x; px < x + w; px++) {
+            pal_ui_put_px(fb, px, py, r, g, b);
+        }
+    }
+}
+
+static void spyro_draw_box(u8 *fb, int x, int y, int w, int h,
+                           u8 fill_r, u8 fill_g, u8 fill_b,
+                           u8 bd_r, u8 bd_g, u8 bd_b)
+{
+    spyro_fill_rect(fb, x + 1, y + 1, w - 2, h - 2, fill_r, fill_g, fill_b);
+    spyro_draw_hline(fb, x, x + w - 1, y, bd_r, bd_g, bd_b);
+    spyro_draw_hline(fb, x, x + w - 1, y + h - 1, bd_r, bd_g, bd_b);
+    spyro_draw_vline(fb, x, y, y + h - 1, bd_r, bd_g, bd_b);
+    spyro_draw_vline(fb, x + w - 1, y, y + h - 1, bd_r, bd_g, bd_b);
+}
+
+static void spyro_draw_progress_bar(u8 *fb, int x, int y, int w, int h,
+                                    u32 cur, u32 max_v,
+                                    u8 fr, u8 fg, u8 fb_c)
+{
+    spyro_draw_box(fb, x, y, w, h, 14, 10, 30, 128, 136, 156);
+    int inner_w = w - 2;
+    int inner_h = h - 2;
+    if (inner_w <= 0 || inner_h <= 0 || max_v == 0u) return;
+    u32 clamped = (cur > max_v) ? max_v : cur;
+    int fill_w = (int)((clamped * (u32)inner_w) / max_v);
+    if (cur > 0u && fill_w == 0) fill_w = 1;
+    for (int py = 0; py < inner_h; py++) {
+        /* Subtle vertical highlight gradient on bar */
+        u32 mul = (py == 0) ? 255u : ((py == inner_h - 1) ? 165u : 225u);
+        u8 rr = (u8)(((u32)fr * mul) >> 8);
+        u8 gg = (u8)(((u32)fg * mul) >> 8);
+        u8 bb = (u8)(((u32)fb_c * mul) >> 8);
+        for (int px = 0; px < fill_w; px++) {
+            pal_ui_put_px(fb, x + 1 + px, y + 1 + py, rr, gg, bb);
+        }
+    }
+}
+
+static void spyro_draw_sparx_icon(u8 *fb, int cx, int cy, u32 health)
+{
+    /* Glowing dragonfly / gem emblem colored by Sparx health (3=Gold, 2=Blue, 1=Green, 0=Gone) */
+    u8 r, g, b, glow_r, glow_g, glow_b;
+    if (health >= 3u) {
+        r = 255; g = 224; b = 48;  glow_r = 255; glow_g = 248; glow_b = 160;
+    } else if (health == 2u) {
+        r = 56;  g = 176; b = 255; glow_r = 168; glow_g = 228; glow_b = 255;
+    } else if (health == 1u) {
+        r = 64;  g = 228; b = 96;  glow_r = 168; glow_g = 255; glow_b = 180;
+    } else {
+        r = 96;  g = 86;  b = 114; glow_r = 130; glow_g = 120; glow_b = 148;
+    }
+
+    /* Soft diamond wings */
+    for (int dy = -4; dy <= 4; dy++) {
+        int span = 4 - abs(dy);
+        for (int dx = -span; dx <= span; dx++) {
+            if (abs(dx) + abs(dy) <= 1) {
+                pal_ui_put_px(fb, cx + dx, cy + dy, glow_r, glow_g, glow_b);
+            } else {
+                pal_ui_put_px(fb, cx + dx, cy + dy, r, g, b);
+            }
+        }
+    }
+    /* Subtle wing tips */
+    if (health > 0u) {
+        pal_ui_put_px(fb, cx - 5, cy - 2, glow_r, glow_g, glow_b);
+        pal_ui_put_px(fb, cx - 5, cy - 1, r, g, b);
+        pal_ui_put_px(fb, cx + 5, cy - 2, glow_r, glow_g, glow_b);
+        pal_ui_put_px(fb, cx + 5, cy - 1, r, g, b);
+    }
+}
+
+static u32 spyro_calc_completion_pct(u32 total_gems, u32 total_dragons, u32 total_eggs)
+{
+    u32 base_gems  = (total_gems > 12000u) ? 12000u : total_gems;
+    u32 bonus_gems = (total_gems > 12000u) ? (total_gems - 12000u) : 0u;
+    if (bonus_gems > 2000u) bonus_gems = 2000u;
+    if (total_dragons > 80u) total_dragons = 80u;
+    if (total_eggs > 12u) total_eggs = 12u;
+    return (total_dragons * 50u) / 80u
+         + (total_eggs * 10u) / 12u
+         + (base_gems * 40u) / 12000u
+         + (bonus_gems * 20u) / 2000u;
+}
+
+static void spyro_draw_tab_bar(u8 *fb)
+{
+    /* Tab 0: LIVE TRACKER (x=12..158, y=38..58) | Tab 1: ATLAS (x=161..307, y=38..58) */
+    for (int t = 0; t < 2; t++) {
+        int tx = (t == 0) ? 12 : 161;
+        int tw = 147;
+        int ty = 38;
+        int th = 20;
+        bool active = (sUiActiveTab == t);
+        if (active) {
+            spyro_draw_box(fb, tx, ty, tw, th, 44, 28, 86, 212, 220, 234);
+            spyro_draw_hline(fb, tx + 2, tx + tw - 3, ty + 1, 255, 212, 48);
+            spyro_draw_hline(fb, tx + 2, tx + tw - 3, ty + th - 2, 120, 128, 148);
+        } else {
+            spyro_draw_box(fb, tx, ty, tw, th, 22, 15, 48, 96, 102, 126);
+        }
+        const char *lbl = (t == 0) ? "LIVE TRACKER" : "ATLAS";
+        int lw = spyro_measure_str_gold(lbl);
+        u8 tr = active ? 255 : 168;
+        u8 tg = active ? 228 : 148;
+        u8 tb = active ? 64  : 112;
+        spyro_draw_str_gold(fb, tx + (tw - lw) / 2, ty + 5, lbl, tr, tg, tb);
+    }
+}
+
+static void spyro_draw_live_tracker(u8 *fb)
+{
+    char buf[48];
+    bool in_level = sTracker.valid && sTracker.level_id >= 10u && sTracker.level_idx < SPYRO_NUM_LEVELS;
+    u32 idx = in_level ? sTracker.level_idx : 0u;
+    int hw  = (int)(idx / 6u);
+    if (hw < 0 || hw >= SPYRO_NUM_HOMEWORLDS) hw = 0;
+
+    /* --- Banner: Current Level + Homeworld + Sparx Health (y=61..88) --- */
+    spyro_draw_box(fb, 12, 61, 296, 28, 28, 19, 62, 148, 156, 176);
+    if (in_level) {
+        spyro_draw_str_gold(fb, 18, 64, kSpyroLevels[idx].name, 255, 228, 64);
+        spyro_draw_str_small(fb, 18, 78, kSpyroHomeworldNames[hw], 188, 178, 220, true);
+    } else {
+        spyro_draw_str_gold(fb, 18, 64, "TITLE SCREEN", 255, 228, 64);
+        spyro_draw_str_small(fb, 18, 78, "START OR LOAD A GAME", 188, 178, 220, true);
+    }
+
+    /* Sparx Health Pill (x=222..303, y=64..86) */
+    u32 spx = in_level ? sTracker.sparx_health : 3u;
+    u8 sp_r, sp_g, sp_b;
+    const char *sp_lbl;
+    if (spx >= 3u) {
+        sp_r = 255; sp_g = 224; sp_b = 56;  sp_lbl = "GOLD";
+    } else if (spx == 2u) {
+        sp_r = 72;  sp_g = 188; sp_b = 255; sp_lbl = "BLUE";
+    } else if (spx == 1u) {
+        sp_r = 76;  sp_g = 236; sp_b = 108; sp_lbl = "GREEN";
+    } else {
+        sp_r = 148; sp_g = 136; sp_b = 168; sp_lbl = "NONE";
+    }
+    spyro_draw_box(fb, 222, 64, 82, 22, 18, 13, 42, sp_r, sp_g, sp_b);
+    spyro_draw_sparx_icon(fb, 234, 75, spx);
+    spyro_draw_str_small(fb, 245, 67, "SPARX", 180, 174, 206, false);
+    spyro_draw_str_small(fb, 245, 76, sp_lbl, sp_r, sp_g, sp_b, true);
+
+    /* Current level stats */
+    u32 lg    = in_level ? sTracker.lvl_gems[idx]    : 0u;
+    u32 lg_c  = in_level ? kSpyroLevels[idx].gem_cap : 0u;
+    u32 lrem  = (lg_c > lg) ? (lg_c - lg) : 0u;
+    u32 ld    = in_level ? sTracker.lvl_dragons[idx]    : 0u;
+    u32 ld_c  = in_level ? kSpyroLevels[idx].dragon_cap : 0u;
+    u32 le    = in_level ? sTracker.lvl_eggs[idx]       : 0u;
+    u32 le_c  = in_level ? kSpyroLevels[idx].egg_cap    : 0u;
+
+    /* --- Card 1: GEMS (x=12..157, y=93..135) --- */
+    spyro_draw_box(fb, 12, 93, 146, 42, 24, 16, 54, 136, 144, 164);
+    spyro_draw_str_small(fb, 18, 97, "GEMS", 196, 186, 226, false);
+    if (in_level && lg_c > 0u) {
+        if (lrem == 0u) {
+            spyro_draw_str_small(fb, 94, 97, "COMPLETE!", 88, 245, 136, true);
+        } else {
+            snprintf(buf, sizeof(buf), "%u LEFT", (unsigned)lrem);
+            int rw = (int)strlen(buf) * 6;
+            spyro_draw_str_small(fb, 152 - rw, 97, buf, 255, 192, 92, true);
+        }
+        snprintf(buf, sizeof(buf), "%u/%u", (unsigned)lg, (unsigned)lg_c);
+        spyro_draw_str_gold(fb, 18, 108, buf, 255, 228, 64);
+        spyro_draw_progress_bar(fb, 18, 124, 134, 7, lg, lg_c,
+                                (lrem == 0u) ? 72 : 255, (lrem == 0u) ? 236 : 204, (lrem == 0u) ? 128 : 40);
+    } else {
+        spyro_draw_str_gold(fb, 18, 108, "--", 180, 170, 200);
+        spyro_draw_progress_bar(fb, 18, 124, 134, 7, 0, 1, 255, 204, 40);
+    }
+
+    /* --- Card 2: DRAGONS (x=162..307, y=93..135) --- */
+    spyro_draw_box(fb, 162, 93, 146, 42, 24, 16, 54, 136, 144, 164);
+    spyro_draw_str_small(fb, 168, 97, "DRAGONS", 196, 186, 226, false);
+    if (in_level && ld_c > 0u) {
+        bool ddone = (ld >= ld_c);
+        if (ddone) spyro_draw_str_small(fb, 254, 97, "ALL DONE", 88, 245, 136, true);
+        snprintf(buf, sizeof(buf), "%u/%u", (unsigned)ld, (unsigned)ld_c);
+        spyro_draw_str_gold(fb, 168, 108, buf, 255, 228, 64);
+        spyro_draw_progress_bar(fb, 168, 124, 134, 7, ld, ld_c,
+                                ddone ? 72 : 120, ddone ? 236 : 210, ddone ? 128 : 255);
+    } else {
+        spyro_draw_str_small(fb, 168, 111, "NONE IN LEVEL", 148, 140, 178, false);
+        spyro_draw_progress_bar(fb, 168, 124, 134, 7, 0, 1, 120, 210, 255);
+    }
+
+    /* --- Card 3: DRAGON EGGS (x=12..157, y=139..179) --- */
+    spyro_draw_box(fb, 12, 139, 146, 40, 24, 16, 54, 136, 144, 164);
+    spyro_draw_str_small(fb, 18, 143, "DRAGON EGGS", 196, 186, 226, false);
+    if (in_level && le_c > 0u) {
+        bool edone = (le >= le_c);
+        snprintf(buf, sizeof(buf), "%u/%u", (unsigned)le, (unsigned)le_c);
+        spyro_draw_str_gold(fb, 18, 154, buf, 255, 228, 64);
+        spyro_draw_progress_bar(fb, 18, 168, 134, 7, le, le_c,
+                                edone ? 72 : 255, edone ? 236 : 168, edone ? 128 : 230);
+    } else {
+        spyro_draw_str_small(fb, 18, 156, "NONE IN LEVEL", 148, 140, 178, false);
+        snprintf(buf, sizeof(buf), "TOTAL: %u/12", (unsigned)sTracker.total_eggs);
+        spyro_draw_str_small(fb, 18, 167, buf, 224, 206, 130, false);
+    }
+
+    /* --- Card 4: LIVES (x=162..307, y=139..179) --- */
+    spyro_draw_box(fb, 162, 139, 146, 40, 24, 16, 54, 136, 144, 164);
+    spyro_draw_str_small(fb, 168, 143, "LIVES", 196, 186, 226, false);
+    snprintf(buf, sizeof(buf), "%u", (unsigned)(sTracker.valid ? sTracker.lives : 4u));
+    spyro_draw_str_gold(fb, 168, 155, buf, 255, 228, 64);
+    snprintf(buf, sizeof(buf), "DRG %u/80", (unsigned)sTracker.total_dragons);
+    spyro_draw_str_small(fb, 228, 154, buf, 198, 224, 255, false);
+    snprintf(buf, sizeof(buf), "EGG %u/12", (unsigned)sTracker.total_eggs);
+    spyro_draw_str_small(fb, 228, 165, buf, 245, 196, 238, false);
+
+    /* --- Bottom: Total Completion % Bar (x=12..307, y=183..226) --- */
+    u32 pct = spyro_calc_completion_pct(sTracker.total_gems, sTracker.total_dragons, sTracker.total_eggs);
+    spyro_draw_box(fb, 12, 183, 296, 43, 26, 18, 58, 164, 172, 192);
+    spyro_draw_str_small(fb, 18, 188, "TOTAL COMPLETION", 216, 206, 242, true);
+    snprintf(buf, sizeof(buf), "%u%%", (unsigned)pct);
+    int pw = spyro_measure_str_gold(buf);
+    spyro_draw_str_gold(fb, 302 - pw, 186, buf, 255, 228, 64);
+
+    spyro_draw_progress_bar(fb, 18, 201, 284, 10, pct, 120u,
+                            (pct >= 100u) ? 84 : 255,
+                            (pct >= 100u) ? 242 : 206,
+                            (pct >= 100u) ? 140 : 42);
+
+    snprintf(buf, sizeof(buf), "GEMS %u/14000   DRAGONS %u/80   EGGS %u/12",
+             (unsigned)sTracker.total_gems,
+             (unsigned)sTracker.total_dragons,
+             (unsigned)sTracker.total_eggs);
+    int sw = (int)strlen(buf) * 6;
+    spyro_draw_str_small(fb, 12 + (296 - sw) / 2, 215, buf, 224, 212, 152, false);
+}
+
+static void spyro_draw_atlas(u8 *fb)
+{
+    char buf[48];
+    int hw = sAtlasHomeworld;
+    if (hw < 0 || hw >= SPYRO_NUM_HOMEWORLDS) hw = 0;
+
+    /* --- Homeworld Header & Prev/Next Touch Arrows (y=61..83) --- */
+    spyro_draw_box(fb, 12, 61, 26, 22, 36, 24, 74, 180, 188, 208);
+    spyro_draw_str_small(fb, 22, 68, "<", 255, 228, 64, true);
+
+    spyro_draw_box(fb, 41, 61, 238, 22, 28, 19, 62, 164, 172, 192);
+    snprintf(buf, sizeof(buf), "%d/6 %s", hw + 1, kSpyroHomeworldNames[hw]);
+    int hw_w = spyro_measure_str_gold(buf);
+    spyro_draw_str_gold(fb, 41 + (238 - hw_w) / 2, 66, buf, 255, 228, 64);
+
+    spyro_draw_box(fb, 282, 61, 26, 22, 36, 24, 74, 180, 188, 208);
+    spyro_draw_str_small(fb, 292, 68, ">", 255, 228, 64, true);
+
+    /* --- Column Headers (y=86..96) --- */
+    spyro_fill_rect(fb, 12, 86, 296, 11, 20, 14, 46);
+    spyro_draw_hline(fb, 12, 307, 96, 112, 120, 144);
+    spyro_draw_str_small(fb, 18,  88, "LEVEL", 180, 174, 210, false);
+    spyro_draw_str_small(fb, 148, 88, "GEMS",  245, 212, 88,  false);
+    spyro_draw_str_small(fb, 222, 88, "DRG",   148, 216, 255, false);
+    spyro_draw_str_small(fb, 268, 88, "EGG",   248, 188, 236, false);
+
+    /* --- 6 Level Rows (y=98..204, 17px per row) --- */
+    int count = (int)kSpyroHomeworldCounts[hw];
+    bool in_level = sTracker.valid && sTracker.level_id >= 10u && sTracker.level_idx < SPYRO_NUM_LEVELS;
+
+    for (int r = 0; r < 6; r++) {
+        int ry = 98 + r * 17;
+        if (r >= count) {
+            spyro_fill_rect(fb, 12, ry, 296, 16, 18, 12, 42);
+            continue;
+        }
+        int idx = hw * 6 + r;
+        bool is_cur = in_level && ((int)sTracker.level_idx == idx);
+        if (is_cur) {
+            spyro_draw_box(fb, 12, ry, 296, 16, 48, 30, 96, 255, 212, 56);
+            spyro_fill_rect(fb, 13, ry + 1, 3, 14, 255, 212, 56);
+        } else {
+            u8 bg_r = (r & 1) ? 24 : 20;
+            u8 bg_g = (r & 1) ? 16 : 14;
+            u8 bg_b = (r & 1) ? 54 : 46;
+            spyro_fill_rect(fb, 12, ry, 296, 16, bg_r, bg_g, bg_b);
+        }
+
+        const SpyroLevelMeta *m = &kSpyroLevels[idx];
+        u32 g_cur = sTracker.lvl_gems[idx];
+        u32 d_cur = sTracker.lvl_dragons[idx];
+        u32 e_cur = sTracker.lvl_eggs[idx];
+
+        spyro_draw_str_small(fb, 19, ry + 4, m->name,
+                             is_cur ? 255 : 232, is_cur ? 236 : 226, is_cur ? 96 : 246, is_cur);
+
+        /* Gems X/Y */
+        bool g_done = (m->gem_cap > 0u && g_cur >= m->gem_cap);
+        snprintf(buf, sizeof(buf), "%u/%u", (unsigned)g_cur, (unsigned)m->gem_cap);
+        spyro_draw_str_small(fb, 148, ry + 4, buf,
+                             g_done ? 88 : 255, g_done ? 245 : 216, g_done ? 136 : 76, false);
+
+        /* Dragons X/Y */
+        if (m->dragon_cap > 0u) {
+            bool d_done = (d_cur >= m->dragon_cap);
+            snprintf(buf, sizeof(buf), "%u/%u", (unsigned)d_cur, (unsigned)m->dragon_cap);
+            spyro_draw_str_small(fb, 222, ry + 4, buf,
+                                 d_done ? 88 : 168, d_done ? 245 : 220, d_done ? 136 : 255, false);
+        } else {
+            spyro_draw_str_small(fb, 228, ry + 4, "-", 112, 108, 138, false);
+        }
+
+        /* Eggs X/Y */
+        if (m->egg_cap > 0u) {
+            bool e_done = (e_cur >= m->egg_cap);
+            snprintf(buf, sizeof(buf), "%u/%u", (unsigned)e_cur, (unsigned)m->egg_cap);
+            spyro_draw_str_small(fb, 268, ry + 4, buf,
+                                 e_done ? 88 : 248, e_done ? 245 : 196, e_done ? 136 : 238, false);
+        } else {
+            spyro_draw_str_small(fb, 274, ry + 4, "-", 112, 108, 138, false);
+        }
+    }
+
+    /* --- Quick-Tap 6-Homeworld Bar (y=204..226) --- */
+    int cur_hw = in_level ? (int)(sTracker.level_idx / 6u) : -1;
+    for (int i = 0; i < SPYRO_NUM_HOMEWORLDS; i++) {
+        int bx = 12 + i * 50;
+        int bw = (i == 5) ? 46 : 47;
+        bool sel = (i == hw);
+        bool here = (i == cur_hw);
+        spyro_draw_box(fb, bx, 205, bw, 20,
+                       sel ? 46 : 22, sel ? 30 : 15, sel ? 90 : 48,
+                       sel ? 255 : (here ? 168 : 96),
+                       sel ? 212 : (here ? 196 : 102),
+                       sel ? 56  : (here ? 236 : 126));
+        int sw = (int)strlen(kSpyroHomeworldShort[i]) * 6;
+        spyro_draw_str_small(fb, bx + (bw - sw) / 2, 212, kSpyroHomeworldShort[i],
+                             sel ? 255 : 196, sel ? 232 : 188, sel ? 84 : 216, sel);
+    }
+}
+
+static void spyro_ui_panel_draw(u8 *fb, int x, int y, int w, int h, void *user_data)
+{
+    (void)user_data;
+    if (!fb) return;
+
+    /* Clear inner panel region cleanly to Spyro twilight indigo scanline background */
+    spyro_fill_rect_scan(fb, x, y, w, h, 16, 12, 38, 24, 18, 54);
+    spyro_draw_tab_bar(fb);
+
+    if (sUiActiveTab == 0) {
+        spyro_draw_live_tracker(fb);
+    } else {
+        spyro_draw_atlas(fb);
+    }
+}
+
+static void spyro_ui_panel_tap(int tx, int ty, void *user_data)
+{
+    (void)user_data;
+    bool changed = false;
+
+    /* Top Tab Bar (y=38..58) */
+    if (ty >= 36 && ty <= 60) {
+        if (tx >= 12 && tx <= 159 && sUiActiveTab != 0) {
+            sUiActiveTab = 0;
+            changed = true;
+        } else if (tx >= 160 && tx <= 308 && sUiActiveTab != 1) {
+            sUiActiveTab = 1;
+            changed = true;
+        }
+    } else if (sUiActiveTab == 1) {
+        /* Atlas Homeworld Prev/Next arrows (y=61..84) */
+        if (ty >= 60 && ty <= 86) {
+            if (tx >= 10 && tx <= 42) {
+                sAtlasHomeworld = (sAtlasHomeworld + SPYRO_NUM_HOMEWORLDS - 1) % SPYRO_NUM_HOMEWORLDS;
+                changed = true;
+            } else if (tx >= 278 && tx <= 310) {
+                sAtlasHomeworld = (sAtlasHomeworld + 1) % SPYRO_NUM_HOMEWORLDS;
+                changed = true;
+            }
+        }
+        /* Atlas 6-Homeworld quick-tap bar (y=203..228) */
+        if (ty >= 203 && ty <= 228 && tx >= 12 && tx <= 308) {
+            int hw = (tx - 12) / 50;
+            if (hw >= 0 && hw < SPYRO_NUM_HOMEWORLDS && hw != sAtlasHomeworld) {
+                sAtlasHomeworld = hw;
+                changed = true;
+            }
+        }
+    }
+
+    if (changed) {
+        pal_ui_redraw_widgets();
+    }
+}
+
+static void spyro_tracker_poll(Ps1Cpu *cpu, u32 vblank_ticks)
+{
+    if (!cpu || !sTrackerWidgetRegistered) return;
+    /* Poll at 4Hz (every 15 VBlanks) for zero measurable overhead on 60fps gameplay */
+    if ((vblank_ticks % 15u) != 0u) return;
+
+    SpyroTrackerState next;
+    memset(&next, 0, sizeof(next));
+    next.valid         = true;
+    next.level_id      = ps1_r32(cpu, SPYRO_ADDR_LEVEL_ID);
+    next.level_idx     = ps1_r32(cpu, SPYRO_ADDR_LEVEL_INDEX);
+    next.total_gems    = ps1_r32(cpu, SPYRO_ADDR_TOTAL_GEMS);
+    next.total_dragons = ps1_r32(cpu, SPYRO_ADDR_TOTAL_DRAGONS);
+    next.total_eggs    = ps1_r32(cpu, SPYRO_ADDR_TOTAL_EGGS);
+    next.lives         = ps1_r32(cpu, SPYRO_ADDR_LIVES);
+    next.sparx_health  = ps1_r32(cpu, SPYRO_ADDR_SPARX_HEALTH);
+
+    if (next.level_idx >= SPYRO_NUM_LEVELS) {
+        next.level_idx = 0u;
+    }
+
+    for (u32 i = 0; i < SPYRO_NUM_LEVELS; i++) {
+        u32 g = ps1_r32(cpu, SPYRO_ADDR_GEMS_PER_LVL + i * 4u);
+        u32 d = ps1_r32(cpu, SPYRO_ADDR_DRAGONS_PER_LVL + i * 4u);
+        u32 e = (i < 18u) ? ps1_r32(cpu, SPYRO_ADDR_EGGS_PER_LVL + i * 4u) : 0u;
+        next.lvl_gems[i]    = (g > 2000u) ? 2000u : (u16)g;
+        next.lvl_dragons[i] = (d > 10u)   ? 10u   : (u8)d;
+        next.lvl_eggs[i]    = (e > 5u)    ? 5u    : (u8)e;
+    }
+
+    /* Auto-follow current Homeworld when entering a new Homeworld */
+    if (next.level_id >= 10u) {
+        int cur_hw = (int)(next.level_idx / 6u);
+        if (cur_hw >= 0 && cur_hw < SPYRO_NUM_HOMEWORLDS && cur_hw != sLastTrackedHw) {
+            sLastTrackedHw = cur_hw;
+            sAtlasHomeworld = cur_hw;
+        }
+    }
+
+    /* Redraw bottom-screen widget ONLY when tracked values change */
+    if (memcmp(&next, &sTracker, sizeof(SpyroTrackerState)) != 0) {
+        sTracker = next;
+        pal_ui_redraw_widgets();
+    }
+}
+
+void ps1_game_hook_on_boot(Ps1Cpu *cpu, int boot_disc)
+{
+    (void)cpu;
+    (void)boot_disc;
+    if (!sTrackerWidgetRegistered) {
+        memset(&sTracker, 0, sizeof(sTracker));
+        sUiActiveTab = 0;
+        sAtlasHomeworld = 0;
+        sLastTrackedHw = -1;
+        pal_ui_register_widget(12, 38, 296, 190, spyro_ui_panel_draw, spyro_ui_panel_tap, NULL);
+        sTrackerWidgetRegistered = true;
+        pal_ui_redraw_widgets();
+    }
 }
