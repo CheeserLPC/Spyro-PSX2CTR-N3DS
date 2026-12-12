@@ -40,8 +40,9 @@
   - Styled with the **runtime-extracted Spyro 3D memory-card yellow font** (loaded directly from `disc1.bin`) and **metallic silver beveled border**, plus toggleable FPS counter (`L + R`).
 - **DualShock Controls & Dual Memory Cards:**
   - Full analog Circle Pad + C-Stick + D-Pad + face/shoulder button mapping and dual 128 KB Memory Cards (`spyro_mc1.mcr` / `spyro_mc2.mcr`).
-- **Planned:**
-  - **Hardware Stereoscopic 3D:** Native dual-eye 3D rendering using PSX2CTR's PICA200 vertex shader stereo pipeline (`enable_stereo_3d`), keeping 2D HUD elements locked at screen depth.
+- **Hardware Stereoscopic 3D (`enable_stereo_3d`):**
+  - Native dual-eye 3D rendering from a single PICA200 vertex-shader pass, using GTE per-vertex depth (`SZ`) to drive stereo disparity, with zero CPU overhead when the 3D slider is off.
+  - Driven by the physical 3D slider through the ABI v1.2 `get_3d_slider` import; 2D HUD, menu boxes, and dialogue frames stay locked on the screen plane while gameplay and 3D cutscenes render in full depth.
 
 ---
 
