@@ -1,4 +1,4 @@
-name: Release Spyro Hooks (hooks.p2c)
+name: Release Spyro Hooks (hooks.p2c + Runner + QR)
 
 on:
   push:
@@ -7,17 +7,17 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Hooks semver (e.g. 0.1.0-beta)"
+        description: "Hooks semver (e.g. 0.1.1-beta)"
         required: true
-        default: "0.1.0-beta"
+        default: "0.1.1-beta"
       min_runner:
-        description: "Minimum Runner semver"
+        description: "Minimum Runner semver (blank = same as version)"
         required: false
-        default: "0.1.0-beta"
+        default: "0.1.1-beta"
       notes:
         description: "Short release notes"
         required: false
-        default: "Spyro open-source hooks.p2c update"
+        default: "Spyro hooks v0.1.1-beta (hardware stereo 3D + cutscene audio fix)"
 
 permissions:
   contents: write
@@ -33,10 +33,12 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Python 3 and curl
+      - name: Install Python 3, PIL, pip and curl
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3 curl
+          apt-get install -y --no-install-recommends python3 python3-pil python3-pip curl
+          python3 -m pip install --no-cache-dir --break-system-packages qrcode || \
+            python3 -m pip install --no-cache-dir qrcode
 
       - name: Build open-source hooks.p2c (zero copyrighted files)
         run: |
@@ -48,6 +50,10 @@ jobs:
             TAG="v${VERSION}"
           fi
           echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "BASE_URL=https://github.com/${{ github.repository }}/releases/download/${TAG}" >> "$GITHUB_ENV"
+          MIN_RUNNER="${{ inputs.min_runner }}"
+          if [ -z "$MIN_RUNNER" ]; then MIN_RUNNER="$VERSION"; fi
+          echo "MIN_RUNNER=${MIN_RUNNER}" >> "$GITHUB_ENV"
 
           make BUILD_MODE=hooks BUILD_DIR=build-hooks -j$(nproc)
 
@@ -55,29 +61,39 @@ jobs:
         env:
           OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
         run: |
-          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
           python3 external/PSX2CTR/tools/ota_sign.py sign-hooks \
             --key env:OTA_SIGNING_KEY \
             --game-id spyro \
             --version "${VERSION}" \
             --abi-major 1 \
-            --min-runner "${{ inputs.min_runner || '0.1.0-beta' }}" \
+            --min-runner "${MIN_RUNNER}" \
             --hooks build-hooks/sdmc/psx2ctr/spyro/hooks.p2c \
             --hooks-url "${BASE_URL}/hooks.p2c" \
             --notes "${{ inputs.notes || 'Spyro open-source hooks.p2c update' }}" \
             --out-dir build-hooks/release
           cp build-hooks/sdmc/psx2ctr/spyro/hooks.p2c build-hooks/release/hooks.p2c
-          curl -fSL "https://github.com/CheeserLPC/PSX2CTR/releases/latest/download/runner.cia" -o build-hooks/release/runner.cia || true
-          curl -fSL "https://github.com/CheeserLPC/PSX2CTR/releases/latest/download/runner.3dsx" -o build-hooks/release/runner.3dsx || true
+          curl -fSL "https://github.com/CheeserLPC/PSX2CTR/releases/latest/download/runner.cia" -o build-hooks/release/runner.cia
+          curl -fSL "https://github.com/CheeserLPC/PSX2CTR/releases/latest/download/runner.3dsx" -o build-hooks/release/runner.3dsx
+
+      - name: Generate FBI install QR for runner.cia
+        run: |
+          python3 -c "import os, qrcode; qrcode.make(os.environ['BASE_URL'] + '/runner.cia').save('build-hooks/release/runner_cia_qr.png')"
+
+      - name: Prepare release notes
+        run: |
+          sed -e "s|__BASE_URL__|${BASE_URL}|g" -e "s|__VERSION__|${VERSION}|g" \
+            .github/release-notes/hooks.md > build-hooks/release/body.md
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
           name: "Spyro Hooks v${{ env.VERSION }}"
+          body_path: build-hooks/release/body.md
           files: |
             build-hooks/release/hooks.p2c
             build-hooks/release/manifest.json
             build-hooks/release/manifest.sig
             build-hooks/release/runner.cia
             build-hooks/release/runner.3dsx
+            build-hooks/release/runner_cia_qr.png
