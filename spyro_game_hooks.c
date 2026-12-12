@@ -55,9 +55,9 @@ static const PalConfig sSpyroConfig = {
     .audio_gain_q8       = 448, /* ~+4.9 dB boost */
     .widescreen_hor_plus = true,
     .default_aspect      = PAL_ASPECT_FULL,
-    .enable_stereo_3d    = false,
-    .stereo_depth_scale  = 18.0f,
-    .stereo_convergence  = 900.0f,
+    .enable_stereo_3d    = true,
+    .stereo_depth_scale  = 14.0f,
+    .stereo_convergence  = 1000.0f,
     .fps_visible_default = false,
     .enable_port_toggle  = false,
     .enable_aspect_toggle = false,
@@ -155,12 +155,17 @@ static SpyroFrameSnap sCurrSnap;
 static bool           sPrevValid = false;
 static uint32_t       sLatestVblank = 0;
 static uint32_t       sLastRenderVblank = 0;
+static uint32_t       sCachedGameState = 0u;
+static bool           sOptInterp60fps = true;
+static bool           sOptShowTrackerAtlas = false;
+static bool           sForceTrackerPoll = false;
 
 static void spyro_tracker_poll(Ps1Cpu *cpu, u32 vblank_ticks);
 
 void ps1_game_hook_on_vblank(Ps1Cpu *cpu, u32 vblank_ticks)
 {
     sLatestVblank = vblank_ticks;
+    sCachedGameState = ps1_r32(cpu, SPYRO_ADDR_GAMESTATE);
     spyro_tracker_poll(cpu, vblank_ticks);
 }
 
@@ -371,9 +376,58 @@ static void restore_snapshot(Ps1Cpu *cpu, const SpyroFrameSnap *curr)
     }
 }
 
+void ps1_game_hook_stereo_disparity(u32 cmd, int nverts, const float *px, const float *py,
+                                    float *pz, int is_tex, u16 tpage, u16 clut)
+{
+    (void)cmd;
+    (void)px;
+    (void)tpage;
+    (void)clut;
+
+    /* Pause (2), inventory (3), and memory-card (11) menus: lock to screen plane.
+     * Keep gameplay (0), portal flight (1), title screen (4), dragon rescue (5),
+     * and other 3D cutscenes in full stereoscopic 3D. */
+    if (sCachedGameState == 2u || sCachedGameState == 3u || sCachedGameState == 11u) {
+        for (int k = 0; k < nverts; k++) pz[k] = 0.0f;
+        return;
+    }
+
+    /* Exact axis-aligned untextured quads are 2D UI/dialogue boxes and menu borders
+     * (e.g. Select Memory Card box on the title screen) -> lock cleanly to screen plane. */
+    if (!is_tex && nverts == 4 &&
+        fabsf(py[0] - py[1]) < 0.5f && fabsf(py[2] - py[3]) < 0.5f &&
+        fabsf(px[0] - px[2]) < 0.5f && fabsf(px[1] - px[3]) < 0.5f) {
+        for (int k = 0; k < nverts; k++) pz[k] = 0.0f;
+        return;
+    }
+
+    float min_y = py[0], max_y = py[0], sum_z = 0.0f;
+    for (int k = 0; k < nverts; k++) {
+        if (py[k] < min_y) min_y = py[k];
+        if (py[k] > max_y) max_y = py[k];
+        sum_z += pz[k];
+    }
+    float avg_z = (nverts > 0) ? (sum_z / (float)nverts) : 0.0f;
+
+    /* 3D HUD letters/icons (gems, dragons, lives) are untextured 3D models in the
+     * top HUD band at very shallow GTE depth -> lock cleanly to screen plane without
+     * ever touching textured close-up ground polygons at the bottom of the screen. */
+    if (!is_tex && max_y <= 52.0f && avg_z > 3.5f) {
+        for (int k = 0; k < nverts; k++) pz[k] = 0.0f;
+        return;
+    }
+}
+
 int ps1_game_hook_render_frame(Ps1Cpu *cpu)
 {
     uint32_t game_state = ps1_r32(cpu, SPYRO_ADDR_GAMESTATE);
+    sCachedGameState = game_state;
+
+    if (!sOptInterp60fps || (pal_get_3d_slider() > 0.01f)) {
+        sPrevValid = false;
+        sLastRenderVblank = sLatestVblank;
+        return 0; /* 60 FPS disabled or 3D slider ON: run unmodified 30Hz RenderFrame */
+    }
     if (game_state != 0u) {
         sPrevValid = false;
         sLastRenderVblank = sLatestVblank;
@@ -1378,29 +1432,131 @@ static u32 spyro_calc_completion_pct(u32 total_gems, u32 total_dragons, u32 tota
          + (bonus_gems * 20u) / 2000u;
 }
 
+static void spyro_opts_path(char *out, size_t cap)
+{
+    const char *dir = (sSpyroConfig.sdmc_dir && sSpyroConfig.sdmc_dir[0])
+                    ? sSpyroConfig.sdmc_dir : "sdmc:/spyro";
+    snprintf(out, cap, "%s/spyro_opts.cfg", dir);
+}
+
+static void spyro_opts_load(void)
+{
+    char path[128];
+    spyro_opts_path(path, sizeof(path));
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return;
+    char buf[64];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    buf[n] = '\0';
+    for (size_t i = 0; i < n; i++) {
+        if (buf[i] == 'I' && i + 2 < n && buf[i + 1] == '=') {
+            sOptInterp60fps = (buf[i + 2] != '0');
+        } else if (buf[i] == 'T' && i + 2 < n && buf[i + 1] == '=') {
+            sOptShowTrackerAtlas = (buf[i + 2] != '0');
+        }
+    }
+}
+
+static void spyro_opts_save(void)
+{
+    char path[128];
+    spyro_opts_path(path, sizeof(path));
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return;
+    char buf[32];
+    int len = snprintf(buf, sizeof(buf), "I=%d\nT=%d\n",
+                       sOptInterp60fps ? 1 : 0,
+                       sOptShowTrackerAtlas ? 1 : 0);
+    if (len > 0) fwrite(buf, 1, (size_t)len, fp);
+    fclose(fp);
+}
+
 static void spyro_draw_tab_bar(u8 *fb)
 {
-    /* Tab 0: LIVE TRACKER (x=12..158, y=38..58) | Tab 1: ATLAS (x=161..307, y=38..58) */
-    for (int t = 0; t < 2; t++) {
-        int tx = (t == 0) ? 12 : 161;
-        int tw = 147;
+    /* 3 Tabs across x=12..307 (w=296): TRACKER | ATLAS | OPTIONS */
+    static const int kTabX[3] = { 12, 112, 210 };
+    static const int kTabW[3] = { 98,  96,  98 };
+    static const char *const kTabLbl[3] = { "TRACKER", "ATLAS", "OPTIONS" };
+
+    for (int t = 0; t < 3; t++) {
+        int tx = kTabX[t];
+        int tw = kTabW[t];
         int ty = 38;
         int th = 20;
         bool active = (sUiActiveTab == t);
+        bool dimmed = (!sOptShowTrackerAtlas && t < 2);
         if (active) {
             spyro_draw_box(fb, tx, ty, tw, th, 44, 28, 86, 212, 220, 234);
             spyro_draw_hline(fb, tx + 2, tx + tw - 3, ty + 1, 255, 212, 48);
             spyro_draw_hline(fb, tx + 2, tx + tw - 3, ty + th - 2, 120, 128, 148);
         } else {
-            spyro_draw_box(fb, tx, ty, tw, th, 22, 15, 48, 96, 102, 126);
+            spyro_draw_box(fb, tx, ty, tw, th,
+                           dimmed ? 16 : 22, dimmed ? 11 : 15, dimmed ? 38 : 48,
+                           dimmed ? 64 : 96, dimmed ? 68 : 102, dimmed ? 88 : 126);
         }
-        const char *lbl = (t == 0) ? "LIVE TRACKER" : "ATLAS";
-        int lw = spyro_measure_str_gold(lbl);
-        u8 tr = active ? 255 : 168;
-        u8 tg = active ? 228 : 148;
-        u8 tb = active ? 64  : 112;
-        spyro_draw_str_gold(fb, tx + (tw - lw) / 2, ty + 5, lbl, tr, tg, tb);
+        int lw = spyro_measure_str_gold(kTabLbl[t]);
+        u8 tr = active ? 255 : (dimmed ? 104 : 168);
+        u8 tg = active ? 228 : (dimmed ?  96 : 148);
+        u8 tb = active ?  64 : (dimmed ? 120 : 112);
+        spyro_draw_str_gold(fb, tx + (tw - lw) / 2, ty + 5, kTabLbl[t], tr, tg, tb);
     }
+}
+
+static void spyro_draw_options(u8 *fb)
+{
+    /* Option 1: 60 FPS Interpolation (x=12..307, y=64..108) */
+    spyro_draw_box(fb, 12, 64, 296, 44, 26, 18, 58, 156, 164, 184);
+    spyro_draw_str_gold(fb, 20, 70, "60FPS INTERP", 255, 228, 64);
+    spyro_draw_str_small(fb, 20, 86,
+                         sOptInterp60fps ? "30HZ SIM + 60HZ RENDER" : "ORIGINAL 30 FPS MODE",
+                         188, 178, 220, false);
+    spyro_draw_box(fb, 232, 72, 66, 28,
+                   sOptInterp60fps ? 28 : 44, sOptInterp60fps ? 76 : 22, sOptInterp60fps ? 44 : 36,
+                   sOptInterp60fps ? 88 : 210, sOptInterp60fps ? 240 : 96, sOptInterp60fps ? 136 : 96);
+    {
+        const char *st = sOptInterp60fps ? "ON" : "OFF";
+        int sw = spyro_measure_str_gold(st);
+        spyro_draw_str_gold(fb, 232 + (66 - sw) / 2, 80, st,
+                            sOptInterp60fps ? 112 : 255,
+                            sOptInterp60fps ? 255 : 132,
+                            sOptInterp60fps ? 148 : 132);
+    }
+
+    /* Option 2: Tracker & Atlas (x=12..307, y=114..158) */
+    spyro_draw_box(fb, 12, 114, 296, 44, 26, 18, 58, 156, 164, 184);
+    spyro_draw_str_gold(fb, 20, 120, "TRACKER/ATLAS", 255, 228, 64);
+    spyro_draw_str_small(fb, 20, 136,
+                         sOptShowTrackerAtlas ? "LIVE STATS & 6-WORLD ATLAS" : "DISABLED (ZERO POLLING)",
+                         188, 178, 220, false);
+    spyro_draw_box(fb, 232, 122, 66, 28,
+                   sOptShowTrackerAtlas ? 28 : 44, sOptShowTrackerAtlas ? 76 : 22, sOptShowTrackerAtlas ? 44 : 36,
+                   sOptShowTrackerAtlas ? 88 : 210, sOptShowTrackerAtlas ? 240 : 96, sOptShowTrackerAtlas ? 136 : 96);
+    {
+        const char *st = sOptShowTrackerAtlas ? "ON" : "OFF";
+        int sw = spyro_measure_str_gold(st);
+        spyro_draw_str_gold(fb, 232 + (66 - sw) / 2, 130, st,
+                            sOptShowTrackerAtlas ? 112 : 255,
+                            sOptShowTrackerAtlas ? 255 : 132,
+                            sOptShowTrackerAtlas ? 148 : 132);
+    }
+
+    /* Info / Controls Box (x=12..307, y=166..225) */
+    spyro_draw_box(fb, 12, 166, 296, 59, 20, 14, 46, 112, 120, 144);
+    spyro_draw_str_small(fb, 22, 175, "TAP EITHER ROW TO TOGGLE ON OR OFF.", 224, 214, 152, false);
+    spyro_draw_str_small(fb, 22, 189, "PRESS L+R TO TOGGLE FPS COUNTER.", 188, 180, 218, false);
+    spyro_draw_str_small(fb, 22, 203, "SETTINGS ARE SAVED AUTOMATICALLY.", 156, 198, 168, false);
+}
+
+static void spyro_draw_disabled_notice(u8 *fb)
+{
+    spyro_draw_box(fb, 24, 100, 272, 66, 24, 16, 54, 136, 144, 164);
+    const char *m1 = "TRACKER/ATLAS OFF";
+    int w1 = spyro_measure_str_gold(m1);
+    spyro_draw_str_gold(fb, 24 + (272 - w1) / 2, 114, m1, 255, 228, 64);
+    const char *m2 = "TAP OPTIONS TAB TO RE-ENABLE";
+    int w2 = (int)strlen(m2) * 6;
+    spyro_draw_str_small(fb, 24 + (272 - w2) / 2, 138, m2, 188, 180, 218, false);
 }
 
 static void spyro_draw_live_tracker(u8 *fb)
@@ -1639,7 +1795,11 @@ static void spyro_ui_panel_draw(u8 *fb, int x, int y, int w, int h, void *user_d
     spyro_fill_rect_scan(fb, x, y, w, h, 16, 12, 38, 24, 18, 54);
     spyro_draw_tab_bar(fb);
 
-    if (sUiActiveTab == 0) {
+    if (sUiActiveTab == 2) {
+        spyro_draw_options(fb);
+    } else if (!sOptShowTrackerAtlas) {
+        spyro_draw_disabled_notice(fb);
+    } else if (sUiActiveTab == 0) {
         spyro_draw_live_tracker(fb);
     } else {
         spyro_draw_atlas(fb);
@@ -1651,16 +1811,30 @@ static void spyro_ui_panel_tap(int tx, int ty, void *user_data)
     (void)user_data;
     bool changed = false;
 
-    /* Top Tab Bar (y=38..58) */
+    /* Top 3-Tab Bar (y=38..58): TRACKER (12..110) | ATLAS (111..208) | OPTIONS (209..308) */
     if (ty >= 36 && ty <= 60) {
-        if (tx >= 12 && tx <= 159 && sUiActiveTab != 0) {
-            sUiActiveTab = 0;
-            changed = true;
-        } else if (tx >= 160 && tx <= 308 && sUiActiveTab != 1) {
-            sUiActiveTab = 1;
+        int next_tab = sUiActiveTab;
+        if (tx >= 12 && tx <= 110) next_tab = 0;
+        else if (tx >= 111 && tx <= 208) next_tab = 1;
+        else if (tx >= 209 && tx <= 308) next_tab = 2;
+        if (next_tab != sUiActiveTab) {
+            sUiActiveTab = next_tab;
             changed = true;
         }
-    } else if (sUiActiveTab == 1) {
+    } else if (sUiActiveTab == 2) {
+        /* Options Tab Toggles */
+        if (tx >= 12 && tx <= 308 && ty >= 64 && ty <= 108) {
+            sOptInterp60fps = !sOptInterp60fps;
+            if (!sOptInterp60fps) sPrevValid = false;
+            spyro_opts_save();
+            changed = true;
+        } else if (tx >= 12 && tx <= 308 && ty >= 114 && ty <= 158) {
+            sOptShowTrackerAtlas = !sOptShowTrackerAtlas;
+            if (sOptShowTrackerAtlas) sForceTrackerPoll = true;
+            spyro_opts_save();
+            changed = true;
+        }
+    } else if (sUiActiveTab == 1 && sOptShowTrackerAtlas) {
         /* Atlas Homeworld Prev/Next arrows (y=61..84) */
         if (ty >= 60 && ty <= 86) {
             if (tx >= 10 && tx <= 42) {
@@ -1688,9 +1862,10 @@ static void spyro_ui_panel_tap(int tx, int ty, void *user_data)
 
 static void spyro_tracker_poll(Ps1Cpu *cpu, u32 vblank_ticks)
 {
-    if (!cpu || !sTrackerWidgetRegistered) return;
+    if (!cpu || !sTrackerWidgetRegistered || !sOptShowTrackerAtlas) return;
     /* Poll at 4Hz (every 15 VBlanks) for zero measurable overhead on 60fps gameplay */
-    if ((vblank_ticks % 15u) != 0u) return;
+    if (!sForceTrackerPoll && (vblank_ticks % 15u) != 0u) return;
+    sForceTrackerPoll = false;
 
     SpyroTrackerState next;
     memset(&next, 0, sizeof(next));
@@ -1738,7 +1913,8 @@ void ps1_game_hook_on_boot(Ps1Cpu *cpu, int boot_disc)
     (void)boot_disc;
     if (!sTrackerWidgetRegistered) {
         memset(&sTracker, 0, sizeof(sTracker));
-        sUiActiveTab = 0;
+        spyro_opts_load();
+        sUiActiveTab = sOptShowTrackerAtlas ? 0 : 2;
         sAtlasHomeworld = 0;
         sLastTrackedHw = -1;
         pal_ui_register_widget(12, 38, 296, 190, spyro_ui_panel_draw, spyro_ui_panel_tap, NULL);
