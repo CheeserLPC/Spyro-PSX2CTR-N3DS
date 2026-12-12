@@ -15,10 +15,12 @@
   - Runs at full New 3DS clock speed (`osSetSpeedupEnable(true)`) with 178 MB extended application memory (`runner.cia`) or 124 MB (`runner.3dsx`).
 - **60 FPS Interpolated Gameplay (30 Hz Simulation + 60 Hz Render):**
   - Smooth 60 FPS rendering driven by Spyro's `RenderFrame` (`0x8001ED5C`) load-time function detour inside `hooks.p2c`, with zero permanent patching of lifted game code required.
+  - **Interpolation toggle:** Switch between interpolated **60 FPS** and the original **30 FPS** mode on the fly from the bottom-screen **`OPTIONS`** tab; the choice is saved automatically.
 - **Universal Runner & 3-Way Legal Split (`game.p2c` + `hooks.p2c`):**
   - **Universal Runner (`runner.cia` / `runner.3dsx`):** 100% open-source MIT runtime + 3DS PAL with a built-in Game Picker scanning `sdmc:/psx2ctr/<game_id>/` (with 1-second cancellable auto-boot when a single game is present).
   - **User-Built Game Payload (`game.p2c`, ~9.1 MB):** Built once on PC from your disc. Dynamically mapped RX via Luma3DS `MEMOP_MAP` with direct-`BL` import patching and an unmapped boot-only PS-X EXE tail streamed directly into RAM at boot (0 bytes of permanent `.rodata` FCRAM wasted).
-  - **Open-Source Game Hooks (`hooks.p2c`, ~36 KB):** Contains only MIT-licensed Spyro configuration, 60 FPS render detour, runtime-extracted Spyro memory-card yellow font & metallic silver border, bottom-screen Live Level Tracker & read-only Quick-Access Atlas, and `vsync_poll_addrs`—updatable independently without ever rebuilding `game.p2c`.
+  - **Open-Source Game Hooks (`hooks.p2c`, ~36 KB):** Contains only MIT-licensed Spyro configuration, 60 FPS render detour, runtime-extracted Spyro memory-card yellow font & metallic silver border, bottom-screen `TRACKER` / `ATLAS` / `OPTIONS` tabs, and `vsync_poll_addrs`—updatable independently without ever rebuilding `game.p2c`.
+  - **Runner ABI v1.2 (`get_3d_slider`):** `hooks.p2c` links against PSX2CTR's runner ABI **v1.2**, exposing the physical stereoscopic **3D slider** position (`pal_get_3d_slider`) to game hooks.
 - **Cryptographic Over-the-Air (OTA) Updates Directly on New 3DS:**
   - Press **`Y`** (or tap the bottom screen) in the Game Picker to check for and install updates to **both** the Universal Runner (`.cia` self-install via `am:net` + automatic relaunch, or atomic `.3dsx` replace) and Spyro's `hooks.p2c`.
   - Protected end-to-end by **TLS 1.2/1.3** (`libcurl` + `mbedtls` with embedded minimal root CA bundle), **RFC 8032 Ed25519** detached manifest signatures (`manifest.json` + `manifest.sig`), and incremental **SHA-256** verification before any file is touched.
@@ -29,9 +31,12 @@
   - Translates PS1 `GP0`/`GP1` packets and DMA2 Ordering Tables into batched `citro3d` draws with 1 MB shadow VRAM, 4/8/15-bit texture & CLUT caching, 8×8 Morton swizzling, and ABR semi-transparency blending.
 - **44.1 kHz `ndsp` Audio, SPU Reverb & CD-XA Streaming:**
   - 24-voice PS1 SPU ADPCM mixer with ADSR/ADSR2 envelopes, hardware-accurate SPU reverb, and Stewart Copeland's CD-XA soundtrack streaming via `ndsp`.
-- **Bottom-Screen Live Level Tracker & Read-Only Quick-Access Atlas:**
+  - **PS1-accurate same-cycle `KON`/`KOFF` priority:** A key-on now wins over a key-off issued in the same sample cycle, matching real SPU behavior so one-shot voices and cutscene dialogue are no longer cut off (fixes the silent intro-cutscene narration).
+- **Bottom-Screen Tabbed Overlay (`TRACKER` / `ATLAS` / `OPTIONS`):**
   - **Live Level Tracker tab:** Displays current level & Homeworld, color-coded **Sparx health** (Gold / Blue / Green / None), live **Gems (`X/Y` + remaining count)**, **Dragons**, **Dragon Eggs**, **Lives**, and a **Total Completion % (`0–120%`)** progress bar—redrawn only when values change for zero 60 FPS overhead.
   - **Quick-Access Atlas tab (read-only):** Browse all 6 Homeworlds and all 35 levels with per-level Gems, Dragons, and Eggs progress via touch without pausing the game.
+  - **Tracker/Atlas switch:** Toggle the entire overlay off from the **`OPTIONS`** tab for zero polling overhead when it is not needed; the state is remembered across boots.
+  - **`OPTIONS` tab:** Toggle **60 FPS interpolation** and the **`TRACKER` / `ATLAS`** overlay; settings persist to `sdmc:/psx2ctr/spyro/spyro_opts.cfg`.
   - Styled with the **runtime-extracted Spyro 3D memory-card yellow font** (loaded directly from `disc1.bin`) and **metallic silver beveled border**, plus toggleable FPS counter (`L + R`).
 - **DualShock Controls & Dual Memory Cards:**
   - Full analog Circle Pad + C-Stick + D-Pad + face/shoulder button mapping and dual 128 KB Memory Cards (`spyro_mc1.mcr` / `spyro_mc2.mcr`).
@@ -52,7 +57,8 @@
 | **ZL / ZR** | L2 / R2 |
 | **START / SELECT** | START / SELECT |
 | **L + R** *(press together)* | Toggle bottom-screen FPS counter |
-| **Touch Bottom Screen** *(in-game)* | Switch `LIVE TRACKER` / `ATLAS` tabs & browse all 6 Homeworlds |
+| **Touch Bottom Screen** *(in-game)* | Switch `TRACKER` / `ATLAS` / `OPTIONS` tabs & browse all 6 Homeworlds |
+| **Touch `OPTIONS` tab** *(in-game)* | Toggle 60 FPS interpolation & the Tracker/Atlas overlay |
 | **Y / Tap Bottom Screen** *(in Game Picker)* | Open OTA Updater (Runner & `hooks.p2c`) |
 
 ---
