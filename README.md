@@ -35,8 +35,8 @@
 - **Bottom-Screen Tabbed Overlay (`TRACKER` / `ATLAS` / `OPTIONS`):**
   - **Live Level Tracker tab:** Displays current level & Homeworld, color-coded **Sparx health** (Gold / Blue / Green / None), live **Gems (`X/Y` + remaining count)**, **Dragons**, **Dragon Eggs**, **Lives**, and a **Total Completion % (`0–120%`)** progress bar—redrawn only when values change for zero 60 FPS overhead.
   - **Quick-Access Atlas tab (read-only):** Browse all 6 Homeworlds and all 35 levels with per-level Gems, Dragons, and Eggs progress via touch without pausing the game.
-  - **Tracker/Atlas switch:** Toggle the entire overlay off from the **`OPTIONS`** tab for zero polling overhead when it is not needed; the state is remembered across boots.
-  - **`OPTIONS` tab:** Toggle **60 FPS interpolation** and the **`TRACKER` / `ATLAS`** overlay; settings persist to `sdmc:/psx2ctr/spyro/spyro_opts.cfg`.
+  - **Off by default (opt-in):** The Tracker/Atlas overlay is disabled on first boot for zero polling overhead; enable or disable it anytime from the **`OPTIONS`** tab, and the choice is remembered across boots.
+  - **`OPTIONS` tab:** Toggle **60 FPS interpolation** (on by default) and the **`TRACKER` / `ATLAS`** overlay (off by default); settings persist to `sdmc:/psx2ctr/spyro/spyro_opts.cfg`.
   - Styled with the **runtime-extracted Spyro 3D memory-card yellow font** (loaded directly from `disc1.bin`) and **metallic silver beveled border**, plus toggleable FPS counter (`L + R`).
 - **DualShock Controls & Dual Memory Cards:**
   - Full analog Circle Pad + C-Stick + D-Pad + face/shoulder button mapping and dual 128 KB Memory Cards (`spyro_mc1.mcr` / `spyro_mc2.mcr`).
