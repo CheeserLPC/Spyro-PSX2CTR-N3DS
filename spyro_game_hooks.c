@@ -58,6 +58,7 @@ static const PalConfig sSpyroConfig = {
     .enable_stereo_3d    = true,
     .stereo_depth_scale  = 14.0f,
     .stereo_convergence  = 1000.0f,
+    .enable_800px_2d     = true,
     .fps_visible_default = false,
     .enable_port_toggle  = false,
     .enable_aspect_toggle = false,

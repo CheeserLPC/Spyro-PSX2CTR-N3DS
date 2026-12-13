@@ -22,7 +22,8 @@ This update to the native New Nintendo 3DS static recompilation of *Spyro the Dr
 
 ## Highlights
 
-- **Hardware Stereoscopic 3D (Headline):**
+- **800px Wide 2D Mode (`enable_800px_2d`):** Automatically renders at native `800×240` when the 3D slider is off for extra-crisp text, HUD, and polygon edges (and seamlessly switches to `400×240` Stereoscopic 3D when the slider is raised).
+- **Hardware Stereoscopic 3D:**
   - Full stereo rendering with a right-eye presentation pass, so the world gains real depth on the New 3DS top screen.
   - **GTE depth-cache fallback** keeps 3D correct where per-vertex transforms would otherwise be reused incorrectly.
   - **2D-in-3D:** HUD, menus, and flat elements stay properly layered.
