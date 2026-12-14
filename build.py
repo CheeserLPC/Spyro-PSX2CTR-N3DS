@@ -69,10 +69,21 @@ def find_spyro_disc(explicit: Optional[Path]) -> Path:
     if candidates:
         return candidates[0]
 
+    # Check for common compressed/alternative formats in discs/ to give a helpful hint
+    discs_dir = ROOT / "discs"
+    hint = ""
+    if discs_dir.is_dir():
+        other_files = [p.name for p in sorted(discs_dir.iterdir()) if p.is_file()]
+        if other_files:
+            hint = (
+                f"\n\nFound these files in 'discs/': {', '.join(other_files[:5])}\n"
+                "If your game is inside a .zip, .7z, or .rar archive, extract it first so the .bin file is directly inside 'discs/'."
+            )
+
     raise FileNotFoundError(
         "No Spyro the Dragon (.bin) disc image found!\n"
         "Drop your legally dumped SCUS-94228 .bin file into the 'discs/' folder\n"
-        "or pass --disc path/to/spyro.bin"
+        "or pass --disc path/to/spyro.bin" + hint
     )
 
 
@@ -235,6 +246,12 @@ def main() -> int:
             log("\n[Runner] Downloading latest PSX2CTR Universal Runner (.cia & .3dsx)...")
             download_file(f"{RUNNER_RELEASE_BASE}/runner.cia", runner_cia)
             download_file(f"{RUNNER_RELEASE_BASE}/runner.3dsx", runner_3dsx)
+            if runner_cia.exists():
+                (build_dir / "sdmc" / "cias").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(runner_cia, build_dir / "sdmc" / "cias" / "PSX2CTR_runner.cia")
+            if runner_3dsx.exists():
+                (build_dir / "sdmc" / "3ds").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(runner_3dsx, build_dir / "sdmc" / "3ds" / "PSX2CTR.3dsx")
 
         if args.sd is not None:
             sd_root = args.sd.expanduser().resolve()

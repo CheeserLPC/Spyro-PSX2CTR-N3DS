@@ -49,16 +49,19 @@ Then install/update the bundled **ABI v1.2 Runner** (`[A]` in the updater, or th
 
 ## How to Build `game.p2c` (First Time Install — Choose Any of the 3 Easy Options)
 
-If this is your first time installing, you must build `game.p2c` **once** from your own disc. First, download and extract the **Source code (zip)** below *(no `git` needed—`build.py` automatically fetches the `PSX2CTR` SDK if the submodule folder is empty!)*, and have your legally obtained *Spyro the Dragon* (`SCUS-94228`) MODE2/2352 `.bin` disc dump ready.
+> **New to this?** Follow the **[Step-by-Step Beginner's Install Guide (INSTALL.md)](https://github.com/CheeserLPC/Spyro-PSX2CTR-N3DS/blob/main/INSTALL.md)** — it walks through everything in plain English (including what to do after installing Docker Desktop and how to copy files to your New 3DS SD card).
+
+If this is your first time installing, you must build `game.p2c` **once** on a PC from your own disc (you cannot build it directly on the 3DS). First, download and extract the **Source code (zip)** below *(no `git` needed—`build.py` automatically fetches the `PSX2CTR` SDK if the submodule folder is empty!)*, and have your legally obtained *Spyro the Dragon* (`SCUS-94228`) MODE2/2352 `.bin` disc dump ready.
 
 ### Option 1: Docker Build *(Easiest — Zero Toolchain Setup)*
 Best if you don't want to install compilers or devkitPro—only [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine on Linux) is needed.
 
-1. Create a `discs/` folder inside the extracted project folder and drop your Spyro `.bin` inside it (any filename works—`SCUS_942.28` is auto-detected).
-2. Run the Docker builder:
-   - **Windows:** Double-click `build-docker.bat`
+1. **Open Docker Desktop** and wait until it says **Engine running**.
+2. Put your Spyro `.bin` inside the `discs/` folder in the extracted project folder (`build-docker.bat` will also create `discs/` for you if it doesn't exist).
+3. Run the Docker builder:
+   - **Windows:** Double-click `build-docker.bat` *(also offers to copy everything directly to your 3DS SD card when finished!)*
    - **Linux / macOS:** Run `./build-docker.sh`
-3. Your finished `game.p2c`, `hooks.p2c`, `runner.cia`, and `runner.3dsx` will appear in `build-3ds/`.
+4. Your finished `game.p2c`, `hooks.p2c`, `PSX2CTR_runner.cia`, and `PSX2CTR.3dsx` will be staged in `build-3ds/sdmc/`.
 
 ### Option 2: Graphical Builder *(Point & Click)*
 Best if you already have [devkitPro](https://devkitpro.org/) (`dkp-pacman -S 3ds-dev`) and Python 3.10+ installed and prefer a simple window with file pickers.

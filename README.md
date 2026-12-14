@@ -6,6 +6,8 @@
 
 > **Looking for Old 3DS / 2DS?** This repository is the **New 3DS split/OTA edition** (requires New 3DS / New 2DS XL + Luma3DS). A separate monolithic build without OTA updates for Original 3DS / 2DS is maintained separately in `Spyro-PSX2CTR-O3DS`.
 
+> **New to this or confused by the setup?** Read the **[Step-by-Step Beginner's Install Guide](INSTALL.md)**! It explains everything in plain English (whether you need a PC, what to do after installing Docker Desktop, and how to copy files to your 3DS).
+
 ---
 
 ## Features
@@ -64,7 +66,11 @@
 
 ---
 
-## Required Disc & 3DS SD Card Layout
+## Quick Setup Overview (PC One-Time Build -> 3DS)
+
+You **must build `game.p2c` once on a PC** (Windows, Mac, or Linux) from your own Spyro disc—you cannot build it directly on the 3DS. Once it's on your SD card, you never need the PC again; future updates are downloaded directly on your New 3DS over Wi-Fi.
+
+### Required Disc (`SCUS-94228`)
 
 You need a **New Nintendo 3DS / New 2DS XL** running **Luma3DS** and your own **MODE2/2352** `.bin` dump of *Spyro the Dragon* (USA, `SCUS-94228`) matching these Redump verification hashes:
 
@@ -76,33 +82,21 @@ You need a **New Nintendo 3DS / New 2DS XL** running **Luma3DS** and your own **
 | **MD5** | `387185f71cd0043fd75a19521dc75104` |
 | **SHA-256** | `fc866b2a02e010a6658f8af2de28bb3001eb33513e5924af014e35643c6dee37` |
 
-1. **Install the Universal Runner** on your New 3DS:
-   - **Recommended (178 MB mode + in-app CIA self-update):** Install `runner.cia` from [PSX2CTR Releases](https://github.com/CheeserLPC/PSX2CTR/releases) (or build with `make BUILD_MODE=runner`) via FBI.
-   - **Homebrew Launcher (124 MB mode):** Copy `runner.3dsx` to `sdmc:/3ds/PSX2CTR.3dsx`.
-2. **Place your files on your 3DS SD card:**
-
-```text
-sdmc:/psx2ctr/spyro/game.p2c    <- user-built once on PC from your disc
-sdmc:/psx2ctr/spyro/hooks.p2c   <- open-source hooks (built locally or fetched via OTA)
-sdmc:/psx2ctr/spyro/disc1.bin   <- your legally dumped Spyro (SCUS-94228) MODE2/2352 .bin
-```
-
-Memory Card saves are created automatically at `sdmc:/psx2ctr/spyro/spyro_mc1.mcr` and `sdmc:/psx2ctr/spyro/spyro_mc2.mcr`.
-
 ---
 
-## Building `game.p2c` (3 Easy Options — One-Time Setup)
+## Step 1: Build `game.p2c` on PC (3 Options — One-Time Setup)
 
-You only need to build `game.p2c` **once** from your own MODE2/2352 `.bin` dump of *Spyro the Dragon* (`SCUS-94228`). Choose whichever option is easiest for you (even if you downloaded GitHub's **Source code (zip)** without git, `build.py` automatically fetches the `PSX2CTR` SDK for you!):
+Choose whichever option is easiest for you (even if you downloaded GitHub's **Source code (zip)** without git, `build.py` automatically fetches the `PSX2CTR` SDK for you!).
 
 ### Option 1: Docker Build *(Easiest — Zero Toolchain Setup)*
-No devkitPro, Python, or compiler installation required—only [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine on Linux).
+No devkitPro, Python, or compiler installation required—only [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine on Linux). *(See [INSTALL.md](INSTALL.md) for a full walkthrough.)*
 
-1. Create a `discs/` folder in the project root and drop your Spyro `.bin` inside it (any filename works—`SCUS_942.28` is auto-detected).
-2. Run the Docker wrapper:
-   - **Windows:** Double-click `build-docker.bat`
+1. **Open Docker Desktop** and wait until it says **Engine running**.
+2. Put your Spyro `.bin` inside the `discs/` folder in the project root (if `discs/` doesn't exist yet, `build-docker.bat` will create it for you).
+3. Run the Docker wrapper:
+   - **Windows:** Double-click `build-docker.bat` *(also offers to copy everything directly to your 3DS SD card when finished!)*
    - **Linux / macOS:** Run `./build-docker.sh`
-3. Find your finished `game.p2c`, `hooks.p2c`, `runner.cia`, and `runner.3dsx` in `build-3ds/`!
+4. Your finished `game.p2c`, `hooks.p2c`, `PSX2CTR_runner.cia`, and `PSX2CTR.3dsx` are staged in `build-3ds/sdmc/`.
 
 ### Option 2: Graphical Builder *(Point & Click)*
 Requires [devkitPro](https://devkitpro.org/) (`dkp-pacman -S 3ds-dev`) and Python 3.10+.
@@ -125,6 +119,25 @@ Useful flags for `build.py`:
 - `--sd E:` — automatically copy `game.p2c`, `hooks.p2c`, `disc1.bin`, `runner.cia`, and `runner.3dsx` to your 3DS SD card
 - `--fetch-runner` — download the latest `runner.cia` and `runner.3dsx` from `PSX2CTR` Releases
 - `--clean` — re-extract, re-lift, and clean rebuild from scratch
+
+---
+
+## Step 2: Copy to Your 3DS SD Card & Install
+
+If you didn't use the automatic SD card copy in `build-docker.bat` or `build.py --sd`, copy the contents of `build-3ds/sdmc/` to the root of your 3DS SD card and copy your Spyro `.bin` as `disc1.bin`:
+
+```text
+sdmc:/cias/PSX2CTR_runner.cia    <- install via FBI on your New 3DS (178 MB mode + OTA self-update)
+sdmc:/3ds/PSX2CTR.3dsx           <- optional, only if using Homebrew Launcher (124 MB mode)
+sdmc:/psx2ctr/spyro/game.p2c     <- built once on PC from your disc
+sdmc:/psx2ctr/spyro/hooks.p2c    <- open-source hooks (built locally or fetched via OTA)
+sdmc:/psx2ctr/spyro/disc1.bin    <- your legally dumped Spyro (SCUS-94228) MODE2/2352 .bin
+```
+
+1. **Install `PSX2CTR_runner.cia`** via **FBI** on your New 3DS (`SD` -> `cias` -> `PSX2CTR_runner.cia` -> **Install and delete CIA**), or launch `PSX2CTR.3dsx` from the Homebrew Launcher.
+2. Launch **PSX2CTR** from your HOME Menu!
+
+Memory Card saves are created automatically at `sdmc:/psx2ctr/spyro/spyro_mc1.mcr` and `sdmc:/psx2ctr/spyro/spyro_mc2.mcr`.
 
 ---
 
